@@ -1,0 +1,22 @@
+{
+  "name": "tomato-live",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test test/",
+    "simulate": "node scripts/simulate.js",
+    "seed": "node scripts/seed.js",
+    "race": "node test/race.mjs",
+    "smoke": "node test/smoke.mjs"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.5.0",
+    "fastify": "^5.1.0"
+  }
+}

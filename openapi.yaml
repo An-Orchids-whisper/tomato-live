@@ -1,0 +1,217 @@
+openapi: 3.0.3
+info:
+  title: Tomato Live API
+  version: 1.0.0
+  description: |
+    Order dispatch and live tracking backend for a one-city food delivery service.
+    Errors are uniform: {"error":{"code":"...","message":"..."}}.
+    Auth is a bearer JWT with a role claim (customer, restaurant, rider, admin).
+servers:
+  - url: /
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+    Order:
+      type: object
+      properties:
+        id: { type: string }
+        status: { type: string, enum: [PLACED, ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
+        total: { type: integer }
+        currency: { type: string }
+        payment_status: { type: string, enum: [PENDING, PAID, FAILED] }
+        rider_id: { type: string, nullable: true }
+        eta_seconds: { type: integer, nullable: true }
+paths:
+  /health:
+    get:
+      summary: Liveness probe
+      responses: { "200": { description: OK } }
+  /api/auth/login:
+    post:
+      summary: Exchange email + password for a JWT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties: { email: { type: string }, password: { type: string } }
+      responses:
+        "200": { description: Token }
+        "401": { description: Bad credentials, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /api/orders:
+    post:
+      summary: Place an order (idempotent)
+      security: [{ bearer: [] }]
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          schema: { type: string }
+          description: Same key + same body returns the original order with 200; same key + different body returns 409.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurant_id, items]
+              properties:
+                restaurant_id: { type: string }
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required: [name, qty, price]
+                    properties: { name: { type: string }, qty: { type: integer }, price: { type: integer } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "200": { description: Idempotent replay }
+        "409": { description: Idempotency key reused with a different body }
+  /api/orders/{id}:
+    get:
+      summary: Read one order
+      security: [{ bearer: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: Order, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "404": { description: Not found }
+  /api/orders/{id}/status:
+    post:
+      summary: Move an order through the state machine
+      security: [{ bearer: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [ACCEPTED, READY, PICKED_UP, DELIVERED, CANCELLED] }
+                reason: { type: string }
+      responses:
+        "200": { description: Updated order }
+        "409": { description: Illegal transition or payment not captured }
+  /api/orders/{id}/track:
+    get:
+      summary: Subscribe to live tracking (Server-Sent Events)
+      description: |
+        Events: snapshot, status, location, eta, offer, payment. Pass the JWT as ?token= or a bearer header.
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: query, name: token, schema: { type: string } }
+      responses:
+        "200": { description: text/event-stream }
+  /api/riders/{id}/location:
+    post:
+      summary: Rider location ping (every 5 seconds in the client)
+      security: [{ bearer: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lat, lng]
+              properties: { lat: { type: number }, lng: { type: number } }
+      responses:
+        "200": { description: Recorded }
+  /api/riders/{id}/offers:
+    get:
+      summary: Pending offers for a rider
+      security: [{ bearer: [] }]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        "200":
+          description: Offers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  offers:
+                    type: array
+                    items:
+                      type: object
+                      properties: { offer_id: { type: string }, order_id: { type: string } }
+  /api/riders/{id}/offers/{offerId}/accept:
+    post:
+      summary: Accept a dispatch offer (must be within 30 seconds)
+      security: [{ bearer: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+        - { in: path, name: offerId, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Assigned }
+        "409": { description: Expired, already assigned, or rider at capacity }
+  /api/payments/webhook:
+    post:
+      summary: Mock provider webhook (HMAC-SHA256 signed)
+      parameters:
+        - in: header
+          name: X-Signature
+          required: true
+          schema: { type: string }
+          description: 't=<unix seconds>,v1=<hex hmac_sha256(secret, "<t>.<raw body>")>'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, data]
+              properties:
+                id: { type: string }
+                type: { type: string, example: payment.succeeded }
+                data:
+                  type: object
+                  properties: { order_id: { type: string }, amount: { type: integer } }
+      responses:
+        "200": { description: Processed or duplicate }
+        "400": { description: Bad signature }
+        "409": { description: Amount mismatch }
+  /api/support/ask:
+    post:
+      summary: Grounded support answer ("where is my order?", "why is it late?")
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties: { order_id: { type: string }, question: { type: string } }
+      responses:
+        "200": { description: Answer plus the tool calls used }
+  /api/eval/actors:
+    post:
+      summary: Test hook - create riders, restaurants and customers with tokens
+      description: Enabled only when ENABLE_EVAL_HOOKS=true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                riders: { type: integer }
+                restaurants: { type: integer }
+                customers: { type: integer }
+                near:
+                  type: object
+                  properties: { lat: { type: number }, lng: { type: number } }
+                rider_capacity: { type: integer, default: 2 }
+      responses:
+        "200": { description: Created actors with JWTs }
