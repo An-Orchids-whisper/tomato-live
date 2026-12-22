@@ -46,6 +46,7 @@ export function registerRoutes(app) {
   app.get('/health', async () => ({ ok: true, service: 'tomato-live', time: new Date().toISOString() }));
   app.get('/openapi.json', async (req, reply) => { reply.header('content-type', 'application/json'); return app.openapiSpec; });
   app.get('/docs', async (req, reply) => { reply.header('content-type', 'text/html; charset=utf-8'); return app.docsHtml; });
+  app.get('/', async (req, reply) => { reply.header('content-type', 'text/html; charset=utf-8'); return app.docsHtml; });
 
   app.post('/api/auth/login', async (req, reply) => {
     const { email, password } = req.body || {};
