@@ -1,8 +1,9 @@
 name: keep-alive
 
-# Render's free instance spins down after ~15 minutes idle, and the first
-# request then waits for a cold start. A ping every 10 minutes keeps the
-# evaluation deployment warm. This costs nothing on a public repository.
+# Render's free instance spins down after ~15 minutes idle. The first request
+# after that can be answered with 502/503 by Render's edge while the instance
+# boots, so this job keeps trying until the app itself answers, instead of
+# calling a wake-up a failure. Costs nothing on a public repository.
 on:
   schedule:
     - cron: '*/10 * * * *'
@@ -11,17 +12,23 @@ on:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
       - name: Ping /health
         run: |
-          for i in 1 2 3; do
-            code=$(curl -s -o /tmp/body -w '%{http_code}' --max-time 90 https://tomato-live-k2ni.onrender.com/health || true)
-            echo "attempt $i -> HTTP $code"
-            cat /tmp/body || true
-            echo
-            if [ "$code" = "200" ]; then exit 0; fi
-            sleep 20
+          url=https://tomato-live-k2ni.onrender.com/health
+          for i in $(seq 1 10); do
+            code=$(curl -s -o /tmp/body -w '%{http_code}' --max-time 60 "$url" || echo 000)
+            echo "attempt $i/10 -> HTTP $code"
+            if [ "$code" = "200" ] && grep -q '"ok":true' /tmp/body; then
+              echo "service is awake"
+              cat /tmp/body; echo
+              exit 0
+            fi
+            # 502/503/000 mean the instance is still booting (or the edge is
+            # holding the request). Anything else is worth showing in the log.
+            echo "not ready yet; body:"; head -c 300 /tmp/body 2>/dev/null || true; echo
+            sleep 30
           done
-          echo "keep-alive ping did not get a 200" >&2
+          echo "keep-alive gave up after 10 attempts (~5 minutes)" >&2
           exit 1
