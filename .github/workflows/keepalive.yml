@@ -1,34 +1,39 @@
 name: keep-alive
 
-# Render's free instance spins down after ~15 minutes idle. The first request
-# after that can be answered with 502/503 by Render's edge while the instance
-# boots, so this job keeps trying until the app itself answers, instead of
-# calling a wake-up a failure. Costs nothing on a public repository.
+# Render's free instance spins down after ~15 minutes idle. Waking it is not
+# instant and is not always quick: the edge answers 502/503 while the container
+# boots, and after a long sleep that boot has been measured at over five
+# minutes. So this job keeps trying for up to ~20 minutes and only fails if the
+# app still has not answered. Costs nothing on a public repository.
 on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
 
+concurrency:
+  group: keep-alive
+  cancel-in-progress: false
+
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Ping /health
         run: |
           url=https://tomato-live-k2ni.onrender.com/health
-          for i in $(seq 1 10); do
-            code=$(curl -s -o /tmp/body -w '%{http_code}' --max-time 60 "$url" || echo 000)
-            echo "attempt $i/10 -> HTTP $code"
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /tmp/body -w '%{http_code}' --max-time 90 "$url" || echo 000)
+            echo "attempt $i/20 -> HTTP $code"
             if [ "$code" = "200" ] && grep -q '"ok":true' /tmp/body; then
               echo "service is awake"
               cat /tmp/body; echo
               exit 0
             fi
-            # 502/503/000 mean the instance is still booting (or the edge is
-            # holding the request). Anything else is worth showing in the log.
-            echo "not ready yet; body:"; head -c 300 /tmp/body 2>/dev/null || true; echo
-            sleep 30
+            # 502/503/000 mean the container is still booting. Print only the
+            # first line of the body so a Render error page does not flood the log.
+            echo "not ready yet: $(head -c 120 /tmp/body 2>/dev/null | tr -d '\n')"
+            sleep 60
           done
-          echo "keep-alive gave up after 10 attempts (~5 minutes)" >&2
+          echo "keep-alive gave up after 20 attempts (~20 minutes)" >&2
           exit 1
