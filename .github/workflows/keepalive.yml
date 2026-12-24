@@ -5,9 +5,12 @@ name: keep-alive
 # boots, and after a long sleep that boot has been measured at over five
 # minutes. So this job keeps trying for up to ~20 minutes and only fails if the
 # app still has not answered. Costs nothing on a public repository.
+# The schedule is deliberately off: cron-job.org now pings /health every 5
+# minutes and is the layer that keeps the free instance awake. GitHub's
+# scheduler only managed a few runs a day and went red whenever Render took
+# longer than the retry window to boot, which was noise rather than signal.
+# Run this by hand from the Actions tab when you want to check it yourself.
 on:
-  schedule:
-    - cron: '*/10 * * * *'
   workflow_dispatch:
 
 concurrency:
